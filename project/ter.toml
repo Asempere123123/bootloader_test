@@ -1,0 +1,6 @@
+project_name = "test-bootloader"
+chip_name = "STM32F746ZG"
+bin_path = "empty.bin"
+build_command = "echo DONE"
+
+string_rtt = true

@@ -1,0 +1,6 @@
+[submodule "ter-cli"]
+	path = ter-cli
+	url = https://github.com/Asempere123123/ter-cli.git
+[submodule "stm32-bootloader"]
+	path = stm32-bootloader
+	url = https://github.com/Asempere123123/stm32-bootloader.git

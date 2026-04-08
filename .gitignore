@@ -1,0 +1,6 @@
+**/compile_commands.json
+**/build
+**/Cargo.lock
+**/boot.bin
+**/boot.elf
+**/.cache
