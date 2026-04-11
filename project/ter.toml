@@ -1,6 +1,13 @@
 project_name = "test-bootloader"
-chip_name = "STM32F746ZG"
+chip_name = "STM32F405RG"
 bin_path = "empty.bin"
 build_command = "echo DONE"
+
+hse = "25000000"
+
+can = "CAN1"
+can_tx = "PA0"
+can_rx = "PA1"
+can_baudrate = "1000000"
 
 string_rtt = true
