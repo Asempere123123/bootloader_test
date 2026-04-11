@@ -1,17 +1,23 @@
 use embassy_stm32::{
     bind_interrupts,
-    can::{self, Frame, StandardId, enums::TryReadError},
+    can::{self, Frame, Id, StandardId},
     flash::Flash,
-    pac::Interrupt::FLASH,
     peripherals,
 };
+use embassy_time::{Duration, WithTimeout};
+
+// Has to be templated to the correct hash
+const BOARD_ID: u64 = 1010;
+
+const BOOTLOADER_TIMEOUT_MILLIS: u64 = 500;
+
+const BEGIN_FLASH_MSG_ID: Id = Id::Standard(unsafe { StandardId::new_unchecked(22) });
+const ACK_MSG_ID: Id = Id::Standard(unsafe { StandardId::new_unchecked(23) });
+
+static ACK_BOOTLOADER_ENTER_RESPONSE: [u8; 1] = [1];
 
 bind_interrupts!(
-    struct Irqs {
-        CAN2_TX => can::TxInterruptHandler<peripherals::CAN2>;
-        CAN2_RX0 => can::Rx0InterruptHandler<peripherals::CAN2>;
-        CAN2_RX1 => can::Rx1InterruptHandler<peripherals::CAN2>;
-        CAN2_SCE => can::SceInterruptHandler<peripherals::CAN2>;
+    struct IrqsCan1 {
         CAN1_TX => can::TxInterruptHandler<peripherals::CAN1>;
         CAN1_RX0 => can::Rx0InterruptHandler<peripherals::CAN1>;
         CAN1_RX1 => can::Rx1InterruptHandler<peripherals::CAN1>;
@@ -19,64 +25,122 @@ bind_interrupts!(
     }
 );
 
+#[cfg(feature = "can2")]
+bind_interrupts!(
+    struct IrqsCan2 {
+        CAN2_TX => can::TxInterruptHandler<peripherals::CAN2>;
+        CAN2_RX0 => can::Rx0InterruptHandler<peripherals::CAN2>;
+        CAN2_RX1 => can::Rx1InterruptHandler<peripherals::CAN2>;
+        CAN2_SCE => can::SceInterruptHandler<peripherals::CAN2>;
+    }
+);
+
+macro_rules! receive_future_can {
+    ($can1:expr, $can2:expr) => {{
+        #[cfg(not(feature = "can2"))]
+        {
+            $can1.read()
+        }
+
+        #[cfg(feature = "can2")]
+        {
+            $can2.read()
+        }
+    }};
+}
+
+macro_rules! send_future_can {
+    ($can1:expr, $can2:expr, $msg:expr) => {{
+        #[cfg(not(feature = "can2"))]
+        {
+            $can1.write($msg)
+        }
+
+        #[cfg(feature = "can2")]
+        {
+            $can2.write($msg)
+        }
+    }};
+}
+
 pub fn can_flashing(peri: &mut embassy_stm32::Peripherals) {
+    #[cfg(feature = "defmt")]
     defmt::info!("ENTERING CAN FLASHING");
 
-    let mut canuno = can::Can::new(
+    let mut can1 = can::Can::new(
         peri.CAN1.reborrow(),
         peri.PA11.reborrow(),
         peri.PA12.reborrow(),
-        Irqs,
+        IrqsCan1,
     );
 
-    canuno.modify_filters().slave_filters().enable_bank(
+    #[cfg(feature = "can2")]
+    let mut can2 = can::Can::new(
+        peri.CAN2.reborrow(),
+        peri.PB12.reborrow(),
+        peri.PB13.reborrow(),
+        IrqsCan2,
+    );
+
+    #[cfg(not(feature = "can2"))]
+    can1.modify_filters()
+        .enable_bank(0, can::Fifo::Fifo0, can::filter::Mask32::accept_all());
+    #[cfg(feature = "can2")]
+    can1.modify_filters().slave_filters().enable_bank(
         14,
         can::Fifo::Fifo1,
         can::filter::Mask32::accept_all(),
     );
 
-    let mut can = can::Can::new(
-        peri.CAN2.reborrow(),
-        peri.PB12.reborrow(),
-        peri.PB13.reborrow(),
-        Irqs,
-    );
-
-    defmt::info!("bank_count: {:?}", can.modify_filters().num_banks());
-    //can.modify_filters().slave_filters()
-
-    can.set_bitrate(1000000);
-
-    embassy_futures::block_on(can.enable());
-
-    let msr = embassy_stm32::pac::CAN2.msr().read();
-    let esr = embassy_stm32::pac::CAN2.esr().read();
-    defmt::info!("MSR: {:08x}, ESR: {:08x}", msr.0, esr.0);
-
-    if esr.boff() {
-        defmt::error!("Bus Off! Check physical wiring and termination.");
+    #[cfg(not(feature = "can2"))]
+    {
+        can1.set_bitrate(1000000);
+        embassy_futures::block_on(can1.enable());
+    }
+    #[cfg(feature = "can2")]
+    {
+        can2.set_bitrate(1000000);
+        embassy_futures::block_on(can2.enable());
     }
 
     let mut flash = Flash::new_blocking(peri.FLASH.reborrow());
-    flash.blocking_write(0x4000, &[0, 0, 0, 0]).unwrap();
-    let mut buf = [0; 8];
-    let e = flash.blocking_erase(0x4000, 0x8000);
-    defmt::info!("{:?}", e);
-    flash.blocking_read(0x4000, &mut buf).unwrap();
-    defmt::info!("READ: {:?}", buf);
-    flash.blocking_write(0x4000, &[0, 1, 2, 3]).unwrap();
-    flash.blocking_read(0x4000, &mut buf).unwrap();
-    defmt::info!("READ: {:?}", buf);
 
-    defmt::info!("RDY");
-    let frame = Frame::new_data(StandardId::new(0).unwrap(), &[1]).unwrap();
-    can.try_write(&frame).unwrap();
+    #[cfg(feature = "defmt")]
+    defmt::info!("Can Flashing ready to recv");
 
-    loop {
+    if embassy_futures::block_on(
+        async {
+            loop {
+                let Ok(received) = receive_future_can!(can1, can2).await else {
+                    continue;
+                };
+
+                let received_message_u64: u64 = bytemuck::pod_read_unaligned(received.frame.data());
+                if *received.frame.id() == BEGIN_FLASH_MSG_ID && received_message_u64 == BOARD_ID {
+                    break;
+                }
+            }
+        }
+        .with_timeout(Duration::from_millis(BOOTLOADER_TIMEOUT_MILLIS)),
+    )
+    .is_err()
+    {
+        #[cfg(feature = "defmt")]
+        defmt::info!("Can flashing timed out");
+        return;
+    }
+
+    let frame = Frame::new_data(ACK_MSG_ID, &ACK_BOOTLOADER_ENTER_RESPONSE).unwrap();
+    embassy_futures::block_on(send_future_can!(can1, can2, &frame));
+
+    #[cfg(feature = "defmt")]
+    defmt::info!("Can Flashing start");
+
+    /*loop {
         match can.try_read() {
             Ok(read) => defmt::info!("RECV: {:?}", read.frame),
             Err(TryReadError::Empty) => (),
             Err(TryReadError::BusError(bus_err)) => defmt::info!("BUS ERROR: {:?}", bus_err),
         }
-    }
+    }*/
 }
