@@ -1,3 +1,4 @@
 [toolchain]
-components = ["rust-src", "rustfmt"]
+components = ["rust-src"]
 targets = ["thumbv7em-none-eabi"]
+channel = "nightly"

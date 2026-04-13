@@ -1,3 +1,7 @@
+[unstable]
+build-std = ["core"]
+panic-immediate-abort = true
+
 [target.thumbv7em-none-eabi]
 runner = "probe-rs run --chip STM32F405RG --connect-under-reset"
 
