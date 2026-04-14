@@ -141,9 +141,6 @@ pub async fn can_flashing(
     {
         panic!();
     }
-    select_can_ref_mut!(can1, can2)
-        .write(&AckMessage.to_frame())
-        .await;
 
     // Start flashing
     let (sender, mut receiver) = FLASH_CHANNEL
@@ -246,6 +243,8 @@ async fn can_task(
     }
 
     // Notify done
+    sender.send().await.offset = u32::MAX;
+    sender.send_done();
     can.write(&AckMessage.to_frame()).await;
 }
 
