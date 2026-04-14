@@ -176,6 +176,8 @@ pub async fn can_flashing(
         {
             panic!()
         };
+
+        receiver.receive_done();
     }
 
     #[cfg(feature = "defmt")]
@@ -208,6 +210,7 @@ async fn can_task(
     'app: loop {
         let sector = sender.send().await;
         sector.offset = current_offset;
+        can.write(&AckMessage.to_frame()).await;
 
         // It is guranteed that each one is received only once, thus counting and matching is enough
         let mut recv_message_count = 0;
@@ -218,15 +221,10 @@ async fn can_task(
 
             let Some(flash_data) = FlashDataMessage::try_from_frame(&can_frame.frame) else {
                 if RevertSectorMessage::try_from_frame(&can_frame.frame).is_some() {
-                    // I think it's safe to clear here as the flash will already have locked the previous
-                    // TODO: Maybe needed?
-                    //sender.clear();
-                    can.write(&AckMessage.to_frame()).await;
                     continue 'app;
                 }
 
                 if FlashFinishMessage::try_from_frame(&can_frame.frame).is_some() {
-                    can.write(&AckMessage.to_frame()).await;
                     break 'app;
                 }
                 continue 'frame;
@@ -246,6 +244,9 @@ async fn can_task(
         sender.send_done();
         current_offset += FLASH_SECTOR_WRITE_SIZE as u32;
     }
+
+    // Notify done
+    can.write(&AckMessage.to_frame()).await;
 }
 
 async fn wait_can_begin_flashing_message(can: &mut Can<'static>) {
